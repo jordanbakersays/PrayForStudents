@@ -13,6 +13,8 @@
 // Optional:                 VAPID_PUBLIC_KEY, VAPID_SUBJECT.
 // KV binding:               INTERCEDE_KV (already used by the rest of the app).
 
+import { isAdmin } from "../lib/auth.js";
+
 const DEFAULT_VAPID_PUBLIC_KEY =
   "BI4OYduhY_kBu_GJZtEsQAURClmTLOKMFM23GDuZ5EKd6z7dP5NcuCa0bZVv9eShUr9-gCFrhT1WenkRZAa4vJw";
 const PREFIX = "bdayrec:";
@@ -190,6 +192,9 @@ export async function onRequest(context) {
     if (!env.VAPID_PRIVATE_KEY) return json({ error: "VAPID_PRIVATE_KEY is not set" }, 500);
     return json({ ok: true, ...(await runScheduled(env, siteOrigin)) });
   }
+
+  // Only a signed-in admin can add a device that receives birthday names.
+  if (action === "register" && !await isAdmin(request, env)) return json({ error: "Unauthorized" }, 401);
 
   if (action === "register") {
     const sub = body.subscription;

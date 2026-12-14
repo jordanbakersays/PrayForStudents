@@ -1,3 +1,8 @@
+import { isAdmin } from "../lib/auth.js";
+
+// The only fields someone without the admin password can change.
+const OPEN_FIELDS = ["prayedAt", "prayedWeek", "prayedWeekDate", "prayCount", "weekPrayCount", "prayerRequests", "updatedAt"];
+
 export async function onRequest(context) {
   const { request, env } = context;
 
@@ -5,7 +10,7 @@ export async function onRequest(context) {
     "Content-Type": "application/json",
     "Access-Control-Allow-Origin": "*",
     "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type",
+    "Access-Control-Allow-Headers": "Content-Type, Authorization",
     "Cache-Control": "no-store, no-cache, must-revalidate",
   };
 
@@ -19,11 +24,19 @@ export async function onRequest(context) {
   const url = new URL(request.url);
   const key = url.searchParams.get("key") || "people";
 
+  // Without this, any stored record could be read or overwritten by name.
+  if (key !== "people" && key !== "settings") {
+    return new Response(JSON.stringify({ error: "Unknown key" }), { status: 400, headers });
+  }
+  const admin = await isAdmin(request, env);
+
   if (request.method === "GET") {
     const data = await env.INTERCEDE_KV.get(key);
     // For settings, return as JSON object. For people, return as array.
     if (key === "settings") {
-      return new Response(data || "null", { headers });
+      if (!data) return new Response("null", { headers });
+      const { password: _hidden, ...safe } = JSON.parse(data);
+      return new Response(JSON.stringify(safe), { headers });
     }
     return new Response(data || "[]", { headers });
   }
@@ -33,8 +46,9 @@ export async function onRequest(context) {
 
     // Handle settings first (before array validation)
     if (key === "settings") {
+      if (!admin) return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers });
       try {
-        const settingsObj = JSON.parse(body);
+        const { password: _drop, ...settingsObj } = JSON.parse(body);
         await env.INTERCEDE_KV.put(key, JSON.stringify(settingsObj));
         return new Response(JSON.stringify({ ok: true }), { headers });
       } catch (_e) {
@@ -64,6 +78,10 @@ export async function onRequest(context) {
       return new Response(JSON.stringify({ error: "Refusing to store empty data" }), { status: 400, headers });
     }
 
+    if (force && !admin) {
+      return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers });
+    }
+
     // Force mode: skip merge, write directly (used for deletes)
     if (force) {
       await env.INTERCEDE_KV.put(key, JSON.stringify(incoming));
@@ -77,6 +95,20 @@ export async function onRequest(context) {
       if (raw) stored = JSON.parse(raw);
       if (!Array.isArray(stored)) stored = [];
     } catch (_e) { stored = []; }
+
+    // Not signed in: apply only praying and prayer requests to existing people.
+    if (!admin) {
+      const sent = Object.fromEntries(incoming.map(p => [p.id, p]));
+      const updated = stored.map(s => {
+        const p = sent[s.id];
+        if (!p || (p.updatedAt || 0) < (s.updatedAt || 0)) return s;
+        const next = { ...s };
+        for (const f of OPEN_FIELDS) if (f in p) next[f] = p[f];
+        return next;
+      });
+      await env.INTERCEDE_KV.put(key, JSON.stringify(updated));
+      return new Response(JSON.stringify({ ok: true, count: updated.length, admin }), { headers });
+    }
 
     const storedMap = Object.fromEntries(stored.map(p => [p.id, p]));
     const incomingMap = Object.fromEntries(incoming.map(p => [p.id, p]));
@@ -95,7 +127,7 @@ export async function onRequest(context) {
     }
 
     await env.INTERCEDE_KV.put(key, JSON.stringify(merged));
-    return new Response(JSON.stringify({ ok: true, count: merged.length }), { headers });
+    return new Response(JSON.stringify({ ok: true, count: merged.length, admin }), { headers });
   }
 
   return new Response(JSON.stringify({ error: "Method not allowed" }), { status: 405, headers });

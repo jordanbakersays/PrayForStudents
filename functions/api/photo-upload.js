@@ -1,13 +1,21 @@
+import { isAdmin } from "../lib/auth.js";
+
 export async function onRequest(context) {
   const { request, env } = context;
 
   const headers = {
     "Access-Control-Allow-Origin": "*",
     "Access-Control-Allow-Methods": "POST, DELETE, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type",
+    "Access-Control-Allow-Headers": "Content-Type, Authorization",
   };
 
   if (request.method === "OPTIONS") return new Response(null, { headers });
+
+  if (!await isAdmin(request, env)) {
+    return new Response(JSON.stringify({ error: "Unauthorized" }), {
+      status: 401, headers: { ...headers, "Content-Type": "application/json" }
+    });
+  }
 
   if (!env.INTERCEDE_R2) {
     return new Response(JSON.stringify({ error: "R2 not bound" }), {
