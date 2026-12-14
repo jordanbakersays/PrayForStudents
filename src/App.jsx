@@ -43,13 +43,21 @@ function isAdminAuthed() {
   try {
     const raw = localStorage.getItem(ADMIN_KEY);
     if (!raw) return false;
-    const { ts } = JSON.parse(raw);
-    return Date.now() - ts < ADMIN_TTL;
+    const { ts, token } = JSON.parse(raw);
+    return !!token && Date.now() - ts < ADMIN_TTL;
   } catch (_e) { return false; }
 }
 
-function setAdminAuthed() {
-  localStorage.setItem(ADMIN_KEY, JSON.stringify({ ts: Date.now() }));
+// Sent with requests so the server can tell an admin from everyone else.
+function adminHeaders(base = {}) {
+  try {
+    const { token } = JSON.parse(localStorage.getItem(ADMIN_KEY)) || {};
+    return token ? { ...base, Authorization: `Bearer ${token}` } : base;
+  } catch (_e) { return base; }
+}
+
+function setAdminAuthed(token) {
+  localStorage.setItem(ADMIN_KEY, JSON.stringify({ ts: Date.now(), token }));
 }
 async function apiLoad() {
   const res = await fetch("/api/data");
@@ -62,11 +70,19 @@ async function apiLoad() {
 
 async function apiSave(people, force = false) {
   if (!people || people.length === 0) return;
-  await fetch("/api/data", {
+  const headers = adminHeaders({ "Content-Type": "application/json" });
+  const res = await fetch("/api/data", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers,
     body: JSON.stringify(force ? { data: people, force: true } : people),
   });
+  // Admin sign-in expired (or the password changed): lock the screen so edits aren't silently dropped.
+  const reply = await res.json().catch(() => ({}));
+  if (headers.Authorization && (res.status === 401 || reply.admin === false)) {
+    localStorage.removeItem(ADMIN_KEY);
+    alert("Your admin sign-in expired. Sign in again and redo your last change.");
+    window.location.reload();
+  }
 }
 
 async function apiRegisterPush(subscription, reminderTime) {
@@ -81,7 +97,7 @@ async function apiRegisterPush(subscription, reminderTime) {
 async function apiBday(action, payload = {}) {
   const res = await fetch("/api/birthday-alerts", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: adminHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify({ action, ...payload }),
   });
   const data = await res.json().catch(() => ({}));
@@ -122,7 +138,7 @@ async function apiLoadSettings() {
 async function apiSaveSettings(settings) {
   await fetch("/api/data?key=settings", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: adminHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify(settings),
   });
 }
@@ -1065,7 +1081,7 @@ export default function App() {
       const form = new FormData();
       form.append("photo", resized, "photo.jpg");
       form.append("personId", personId);
-      const res = await fetch("/api/photo-upload", { method: "POST", body: form });
+      const res = await fetch("/api/photo-upload", { method: "POST", headers: adminHeaders(), body: form });
       const data = await res.json();
       if (data.url) {
         setPeople(prev => prev.map(p => p.id === personId
@@ -1082,7 +1098,7 @@ export default function App() {
   async function deletePhoto(personId) {
     await fetch("/api/photo-upload", {
       method: "DELETE",
-      headers: { "Content-Type": "application/json" },
+      headers: adminHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({ personId }),
     }).catch(() => {});
     setPeople(prev => prev.map(p => p.id === personId
@@ -1347,14 +1363,25 @@ export default function App() {
     return () => { cancelled = true; };
   }, [adminAuthed, pushSupported]);
 
-  function submitAdminPw() {
-    if (adminPwInput === settings.password) {
-      setAdminAuthed(true);
+  async function submitAdminPw() {
+    let token = null, message = "Couldn't reach the server. Try again.";
+    try {
+      const res = await fetch("/api/admin-login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password: adminPwInput }),
+      });
+      const data = await res.json();
+      token = data.token || null;
+      if (data.error) message = data.error;
+    } catch (_e) {}
+    if (token) {
+      setAdminAuthed(token);
       setAdminAuthedState(true);
       setShowAdminPrompt(false);
       if (pendingView) { setView(pendingView); setPendingView(null); }
     } else {
-      setAdminPwError("Incorrect password.");
+      setAdminPwError(message);
       setAdminPwInput("");
     }
   }
